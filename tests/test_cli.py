@@ -146,3 +146,49 @@ def test_module_entry_point():
         timeout=30,
     )
     assert __version__ in result.stdout
+
+
+
+def test_move_to_after_confirmation(tree, answer, capsys, tmp_path):
+    old = tree("scan/old.txt", mtime=1_000)
+    new = tree("scan/new.txt", mtime=2_000)
+    aside = tmp_path / "aside"
+    answer("y\n")
+    assert cli.main(["scan", "--move-to", str(aside)]) == 0
+    assert old.exists() and not new.exists()
+    landed = list(aside.rglob("new.txt"))
+    assert len(landed) == 1 and landed[0].read_bytes() == b"same content"
+    assert "Moved 1 file" in capsys.readouterr().out
+
+
+def test_move_to_without_a_yes_moves_nothing(tree, answer, tmp_path):
+    files = [tree("scan/old.txt", mtime=1_000), tree("scan/new.txt", mtime=2_000)]
+    answer("n\n")
+    assert cli.main(["scan", "--move-to", str(tmp_path / "aside")]) == 1
+    assert all(f.exists() for f in files)
+
+
+def test_move_to_json(tree, capsys, tmp_path):
+    tree("scan/old.txt", mtime=1_000)
+    tree("scan/new.txt", mtime=2_000)
+    aside = tmp_path / "aside"
+    assert cli.main(["scan", "--move-to", str(aside), "--yes", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["deleted"] == [] and len(data["moved"]) == 1
+    assert data["moved"][0]["from"].endswith("new.txt")
+    assert data["moved"][0]["to"].endswith("new.txt")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--delete", "--move-to", "aside"],
+        ["--move-to", "aside", "--follow-symlinks"],
+        ["--move-to", "."],
+        ["--move-to", "inside/aside"],
+    ],
+    ids=["delete-and-move", "move-follow", "move-into-scan", "move-inside-scan"],
+)
+def test_move_to_rejected_combinations(pair, argv):
+    assert cli.main([".", *argv]) == 2
+    assert all(f.exists() for f in pair)

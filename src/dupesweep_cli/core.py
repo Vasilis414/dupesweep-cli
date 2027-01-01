@@ -1,10 +1,11 @@
-"""Find duplicate files by content. ``delete_duplicates`` is the only code that removes any."""
+"""Find duplicate files by content. Only ``delete_duplicates`` and ``move_duplicates`` remove any."""
 
 from __future__ import annotations
 
 import fnmatch
 import hashlib
 import os
+import shutil
 import stat
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -255,3 +256,59 @@ def delete_duplicates(groups):
             else:
                 deleted.append(item)
     return deleted, errors
+
+
+def move_destination(destination, path: str) -> Path:
+    """Where ``path`` lands under ``destination``, mirroring its full path.
+
+    Mirroring the absolute path (without its anchor or drive colon) keeps
+    the original folder layout, so duplicates from different scanned roots
+    cannot collide and each file can be put back where it came from.
+    """
+    source = Path(path).resolve()
+    parts = [part.rstrip(":") for part in source.parts if part not in (source.anchor, "")]
+    return Path(destination).joinpath(*parts)
+
+
+def move_duplicates(groups, destination):
+    """Move each group's duplicates under ``destination``, re-checking contents first.
+
+    Returns ``(moved, errors)`` where ``moved`` is a list of
+    ``(FileInfo, destination_path)`` pairs. An existing destination file is
+    never overwritten: that duplicate is left where it is and reported.
+    Nothing in a group is moved unless the file being kept is still there
+    with the same contents.
+    """
+    moved: list[tuple[FileInfo, str]] = []
+    errors: list[tuple[str, str]] = []
+    for group in groups:
+        if not group.duplicates:
+            continue
+        try:
+            problem = _verify(group.keep.path, group.sha256)
+        except OSError as error:
+            problem = error.strerror or str(error)
+        if problem:
+            errors.append((group.keep.path, f"kept file: {problem}; group left alone"))
+            continue
+        for item in group.duplicates:
+            target = move_destination(destination, item.path)
+            try:
+                problem = _verify(item.path, group.sha256)
+                if not problem and os.path.samefile(item.path, group.keep.path):
+                    problem = "is the same file as the one being kept"
+                if not problem and (target.exists() or target.is_symlink()):
+                    problem = f"destination already exists: {target}"
+                if problem:
+                    errors.append((item.path, problem))
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() or target.is_symlink():
+                    errors.append((item.path, f"destination already exists: {target}"))
+                    continue
+                shutil.move(item.path, target)
+            except OSError as error:
+                errors.append((item.path, error.strerror or str(error)))
+            else:
+                moved.append((item, str(target)))
+    return moved, errors

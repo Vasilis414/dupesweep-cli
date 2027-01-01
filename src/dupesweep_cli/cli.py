@@ -69,7 +69,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--delete", action="store_true", help="delete the duplicates after confirmation"
     )
-    parser.add_argument("-y", "--yes", action="store_true", help="do not ask (with --delete)")
+    parser.add_argument(
+        "--move-to",
+        metavar="DIR",
+        help="move the duplicates into DIR (keeping their folder layout) "
+        "after confirmation, instead of deleting them",
+    )
+    parser.add_argument(
+        "-y", "--yes", action="store_true", help="do not ask (with --delete or --move-to)"
+    )
     parser.add_argument("--version", action="version", version=f"dupesweep {__version__}")
     return parser
 
@@ -111,7 +119,7 @@ def format_report(report: core.Report) -> str:
     return "\n".join(lines)
 
 
-def as_json(report: core.Report, deleted, errors, aborted: bool) -> str:
+def as_json(report: core.Report, deleted, errors, aborted: bool, moved=()) -> str:
     return json.dumps(
         {
             "files_scanned": report.files_scanned,
@@ -128,6 +136,7 @@ def as_json(report: core.Report, deleted, errors, aborted: bool) -> str:
                 for g in report.groups
             ],
             "deleted": [f.path for f in deleted],
+            "moved": [{"from": f.path, "to": target} for f, target in moved],
             "freed_bytes": sum(f.size for f in deleted),
             "aborted": aborted,
             "errors": [{"path": path, "error": why} for path, why in errors],
@@ -136,9 +145,9 @@ def as_json(report: core.Report, deleted, errors, aborted: bool) -> str:
     )
 
 
-def confirm(count: int, size: int) -> bool:
+def confirm(count: int, size: int, action: str = "Permanently delete") -> bool:
     """Ask on stderr; anything but "y" or "yes" (including end of input) is no."""
-    question = f"Permanently delete {plural(count, 'file')} ({human(size)})? [y/N] "
+    question = f"{action} {plural(count, 'file')} ({human(size)})? [y/N] "
     print(question, end="", file=sys.stderr, flush=True)
     reply = sys.stdin.readline()
     if not reply.endswith("\n"):
@@ -150,15 +159,27 @@ def usage_problem(args) -> str | None:
     for path in args.paths:
         if not os.path.exists(path):
             return f"no such file or directory: {path}"
-    if args.yes and not args.delete:
-        return "--yes only makes sense with --delete"
-    if args.delete:
+    if args.delete and args.move_to:
+        return "--delete and --move-to cannot be combined"
+    if args.yes and not (args.delete or args.move_to):
+        return "--yes only makes sense with --delete or --move-to"
+    if args.delete or args.move_to:
+        verb = "delete" if args.delete else "move"
         if args.follow_symlinks:
-            return "--delete cannot be combined with --follow-symlinks"
+            flag = "--delete" if args.delete else "--move-to"
+            return f"{flag} cannot be combined with --follow-symlinks"
         for path in args.paths:
             reason = core.unsafe_root(path)
             if reason:
-                return f"refusing to delete under {path}: {reason}"
+                return f"refusing to {verb} under {path}: {reason}"
+    if args.move_to:
+        if os.path.exists(args.move_to) and not os.path.isdir(args.move_to):
+            return f"--move-to is not a directory: {args.move_to}"
+        destination = os.path.realpath(args.move_to)
+        for path in args.paths:
+            root = os.path.realpath(path)
+            if destination == root or destination.startswith(root + os.sep):
+                return f"--move-to must not be inside a scanned path: {args.move_to}"
     return None
 
 
@@ -189,32 +210,41 @@ def run(args) -> int:
         follow_symlinks=args.follow_symlinks,
     )
     count = sum(len(g.duplicates) for g in report.groups)
-    deleted, errors, aborted = [], list(report.errors), False
+    deleted, moved, errors, aborted = [], [], list(report.errors), False
 
     if not args.json:
         print(format_report(report), flush=True)
     for path, why in errors:
         print(f"could not read {clean(path)}: {why}", file=sys.stderr)
 
-    if args.delete and count:
+    if (args.delete or args.move_to) and count:
         # With --json the listing is not on screen yet, so show it before asking.
         if args.json and not args.yes:
             print(format_report(report), file=sys.stderr)
-        if args.yes or confirm(count, report.reclaimable):
-            deleted, failures = core.delete_duplicates(report.groups)
+        action = (
+            "Permanently delete" if args.delete else f"Move to {clean(args.move_to)}:"
+        )
+        if args.yes or confirm(count, report.reclaimable, action):
+            if args.delete:
+                deleted, failures = core.delete_duplicates(report.groups)
+            else:
+                moved, failures = core.move_duplicates(report.groups, args.move_to)
             errors += failures
+            verb = "deleted" if args.delete else "moved"
             for path, why in failures:
-                print(f"not deleted: {clean(path)}: {why}", file=sys.stderr)
+                print(f"not {verb}: {clean(path)}: {why}", file=sys.stderr)
         else:
             aborted = True
-            print("Aborted; nothing was deleted.", file=sys.stderr)
+            print("Aborted; nothing was deleted or moved.", file=sys.stderr)
 
     if args.json:
-        print(as_json(report, deleted, errors, aborted))
+        print(as_json(report, deleted, errors, aborted, moved))
     elif deleted:
         print(f"Deleted {plural(len(deleted), 'file')}, freed {human(sum(f.size for f in deleted))}.")
-    elif count and not args.delete:
+    elif moved:
+        print(f"Moved {plural(len(moved), 'file')} to {clean(args.move_to)}.")
+    elif count and not (args.delete or args.move_to):
         print('Nothing was deleted. Run again with --delete to remove the "dup" files.')
 
-    incomplete = args.delete and len(deleted) < count
+    incomplete = (args.delete or args.move_to) and len(deleted) + len(moved) < count
     return 1 if incomplete else 0

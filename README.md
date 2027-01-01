@@ -50,6 +50,7 @@ dupesweep photos backup --ext jpg,png,heic     # only some types
 dupesweep . --min-size 10M                     # only the big wins
 dupesweep projects --exclude node_modules      # skip folders or files
 dupesweep music --keep shortest-path --delete  # delete, after asking
+dupesweep music --move-to ~/aside              # set duplicates aside instead
 dupesweep music --json > report.json           # for scripts
 ```
 
@@ -64,11 +65,12 @@ dupesweep music --json > report.json           # for scripts
 | `--follow-symlinks` | Follow symlinks; reporting only |
 | `--keep oldest\|newest\|shortest-path` | Which copy to keep, by modification time or path (default `oldest`) |
 | `--delete` | Delete the `dup` files after confirmation |
-| `-y`, `--yes` | Do not ask (with `--delete`) |
+| `--move-to DIR` | Move the `dup` files into `DIR`, keeping their folder layout, after confirmation; never overwrites |
+| `-y`, `--yes` | Do not ask (with `--delete` or `--move-to`) |
 | `--json` | Print JSON, including SHA-256 values and errors |
 
-Exit code is 0 on success, 1 if `--delete` was declined or could not remove
-everything, 2 for bad arguments.
+Exit code is 0 on success, 1 if `--delete`/`--move-to` was declined or could
+not remove or move everything, 2 for bad arguments.
 
 ## How it decides
 
@@ -78,10 +80,13 @@ completely.
 
 ## Safety notes
 
-- Read-only unless you pass `--delete`, and then any answer but `y` or `yes`
-  means no. Deletion is permanent: there is no trash can or undo.
-- Just before deleting, both the kept file and the duplicate are hashed again. If
-  either changed, it is left alone.
+- Read-only unless you pass `--delete` or `--move-to`, and then any answer but
+  `y` or `yes` means no. Deletion is permanent: there is no trash can or undo.
+  `--move-to DIR` instead mirrors each duplicate's full path under `DIR`
+  (so files from different roots cannot collide), never overwrites an
+  existing file there, and `DIR` must not be inside a scanned path.
+- Just before deleting or moving, both the kept file and the duplicate are
+  hashed again. If either changed, it is left alone.
 - **Identical does not mean unneeded.** Projects and applications often need their
   own copy of a file. Read the list before saying yes.
 - `.git`, `.hg`, `.svn` and macOS bundles such as `.app` and `.photoslibrary` are

@@ -189,3 +189,32 @@ def test_delete_leaves_group_alone_if_keeper_is_gone_or_changed(tree, damage):
 @pytest.mark.parametrize("root", [os.path.abspath(os.sep), "repo/.git/objects"])
 def test_dangerous_delete_roots(root):
     assert core.unsafe_root(root)
+
+
+def test_move_keeps_layout_and_never_overwrites(tree, tmp_path):
+    tree("a", mtime=1)
+    copy = tree("sub/b", mtime=2)
+    report = core.find_duplicates(["."])
+    destination = tmp_path / "aside"
+    moved, errors = core.move_duplicates(report.groups, destination)
+    assert errors == [] and len(moved) == 1
+    target = destination.joinpath(*copy.resolve().parts[1:])
+    assert moved[0][1] == str(target)
+    assert target.read_bytes() == b"same content" and not copy.exists()
+
+    # A second duplicate landing on an existing destination is left alone.
+    again = tree("sub/b", mtime=2)
+    report = core.find_duplicates(["."])
+    moved, errors = core.move_duplicates(report.groups, destination)
+    assert moved == [] and again.exists()
+    assert "already exists" in errors[0][1]
+    assert target.read_bytes() == b"same content"
+
+
+def test_move_rechecks_the_duplicate(tree, tmp_path):
+    tree("a", mtime=1)
+    copy = tree("b", mtime=2)
+    report = core.find_duplicates(["."])
+    copy.write_bytes(b"edited since!")
+    moved, errors = core.move_duplicates(report.groups, tmp_path / "aside")
+    assert moved == [] and copy.exists() and "changed" in errors[0][1]
